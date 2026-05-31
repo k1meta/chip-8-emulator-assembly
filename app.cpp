@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include <commctrl.h>
 #include <windowsx.h>
 
 namespace {
@@ -24,14 +25,30 @@ enum ControlId {
     IDC_BTN_QUIT,
     IDC_EDIT_LOG,
     IDC_EDIT_MEMORY,
+    IDC_EDIT_ROM_PATH,
+    IDC_STATIC_ROM_LABEL,
+    IDC_STATIC_RUN_STATE,
+    IDC_STATIC_REGS_LABEL,
+    IDC_STATIC_MEMORY_LABEL,
     IDC_STATIC_REGS,
-    IDC_STATIC_STATUS,
     IDC_STATIC_KEYS,
 };
 
 enum TimerId {
     TIMER_CPU = 1,
     TIMER_60HZ = 2,
+};
+
+struct UiTheme {
+    COLORREF windowBg = RGB(232, 236, 244);
+    COLORREF panelBg = RGB(255, 255, 255);
+    COLORREF labelText = RGB(45, 55, 72);
+    COLORREF accent = RGB(0, 102, 204);
+    COLORREF runYes = RGB(34, 139, 34);
+    COLORREF runNo = RGB(160, 60, 60);
+    COLORREF displayBezel = RGB(30, 40, 60);
+    COLORREF displayBg = RGB(15, 20, 35);
+    COLORREF displayPixel = RGB(80, 250, 123);
 };
 
 struct AppState {
@@ -41,6 +58,25 @@ struct AppState {
 };
 
 AppState g_app;
+UiTheme g_theme;
+HBRUSH g_brushWindow = nullptr;
+HBRUSH g_brushPanel = nullptr;
+
+void createThemeBrushes() {
+    g_brushWindow = CreateSolidBrush(g_theme.windowBg);
+    g_brushPanel = CreateSolidBrush(g_theme.panelBg);
+}
+
+void destroyThemeBrushes() {
+    if (g_brushWindow) {
+        DeleteObject(g_brushWindow);
+        g_brushWindow = nullptr;
+    }
+    if (g_brushPanel) {
+        DeleteObject(g_brushPanel);
+        g_brushPanel = nullptr;
+    }
+}
 
 HWND g_btnLoad = nullptr;
 HWND g_btnRun = nullptr;
@@ -50,11 +86,19 @@ HWND g_btnReset = nullptr;
 HWND g_btnQuit = nullptr;
 HWND g_editLog = nullptr;
 HWND g_editMemory = nullptr;
+HWND g_editRomPath = nullptr;
+HWND g_staticRomLabel = nullptr;
+HWND g_staticRunState = nullptr;
+HWND g_staticRegsLabel = nullptr;
+HWND g_staticMemoryLabel = nullptr;
 HWND g_staticRegs = nullptr;
-HWND g_staticStatus = nullptr;
 HWND g_staticKeys = nullptr;
+HWND g_tooltip = nullptr;
 
-RECT g_displayRect = {20, 60, 540, 420};
+TOOLINFOA g_romPathToolInfo = {};
+char g_romPathTooltipText[MAX_PATH + 64] = {};
+
+RECT g_displayRect = {20, 88, 540, 448};
 
 int mapKeyboardToChip8(WPARAM key) {
     switch (key) {
@@ -190,22 +234,39 @@ void updateMemoryPanel() {
 }
 
 void updateStatusPanel() {
-    if (!g_staticStatus) {
-        return;
+    if (g_editRomPath) {
+        if (g_app.loadedRomPath.empty()) {
+            SetWindowTextA(g_editRomPath, "No ROM loaded. Use Load ROM or bundled roms/pong.ch8.");
+            g_romPathTooltipText[0] = '\0';
+        } else {
+            SetWindowTextA(g_editRomPath, g_app.loadedRomPath.c_str());
+            std::snprintf(
+                g_romPathTooltipText,
+                sizeof(g_romPathTooltipText),
+                "%s",
+                g_app.loadedRomPath.c_str());
+        }
     }
 
-    char buffer[256];
-    if (g_app.loadedRomPath.empty()) {
-        std::snprintf(buffer, sizeof(buffer), "No ROM loaded. Use Load ROM or bundled roms/pong.ch8.");
-    } else {
-        std::snprintf(
-            buffer,
-            sizeof(buffer),
-            "ROM: %s  |  Running: %s",
-            g_app.loadedRomPath.c_str(),
-            g_app.running ? "yes" : "no");
+    if (g_tooltip && g_editRomPath) {
+        g_romPathToolInfo.cbSize = sizeof(g_romPathToolInfo);
+        g_romPathToolInfo.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+        g_romPathToolInfo.hwnd = g_app.hwnd;
+        g_romPathToolInfo.uId = reinterpret_cast<UINT_PTR>(g_editRomPath);
+        g_romPathToolInfo.lpszText = g_romPathTooltipText[0] ? g_romPathTooltipText : const_cast<char*>("");
+        SendMessageA(g_tooltip, TTM_UPDATETIPTEXTA, 0, reinterpret_cast<LPARAM>(&g_romPathToolInfo));
     }
-    SetWindowTextA(g_staticStatus, buffer);
+
+    if (g_staticRunState) {
+        char runText[32];
+        std::snprintf(
+            runText,
+            sizeof(runText),
+            "Running: %s",
+            g_app.running ? "yes" : "no");
+        SetWindowTextA(g_staticRunState, runText);
+        InvalidateRect(g_staticRunState, nullptr, TRUE);
+    }
 }
 
 void updateManualPanel() {
@@ -266,76 +327,143 @@ void onLoadRomClicked() {
     }
 }
 
+void initRomPathTooltip(HWND hwnd) {
+    g_tooltip = CreateWindowExA(
+        0,
+        TOOLTIPS_CLASSA,
+        nullptr,
+        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        hwnd,
+        nullptr,
+        GetModuleHandle(nullptr),
+        nullptr);
+
+    if (!g_tooltip) {
+        return;
+    }
+
+    g_romPathToolInfo.cbSize = sizeof(g_romPathToolInfo);
+    g_romPathToolInfo.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+    g_romPathToolInfo.hwnd = hwnd;
+    g_romPathToolInfo.uId = reinterpret_cast<UINT_PTR>(g_editRomPath);
+    g_romPathToolInfo.lpszText = g_romPathTooltipText;
+    SendMessageA(g_tooltip, TTM_ADDTOOLA, 0, reinterpret_cast<LPARAM>(&g_romPathToolInfo));
+}
+
 void createChildControls(HWND hwnd) {
     g_btnLoad = CreateWindowExA(
         0, "BUTTON", "Load ROM",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        20, 15, 90, 30, hwnd, reinterpret_cast<HMENU>(IDC_BTN_LOAD), nullptr, nullptr);
+        20, 10, 90, 32, hwnd, reinterpret_cast<HMENU>(IDC_BTN_LOAD), nullptr, nullptr);
 
     g_btnRun = CreateWindowExA(
         0, "BUTTON", "Run",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        120, 15, 70, 30, hwnd, reinterpret_cast<HMENU>(IDC_BTN_RUN), nullptr, nullptr);
+        120, 10, 70, 32, hwnd, reinterpret_cast<HMENU>(IDC_BTN_RUN), nullptr, nullptr);
 
     g_btnPause = CreateWindowExA(
         0, "BUTTON", "Pause",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        200, 15, 70, 30, hwnd, reinterpret_cast<HMENU>(IDC_BTN_PAUSE), nullptr, nullptr);
+        200, 10, 70, 32, hwnd, reinterpret_cast<HMENU>(IDC_BTN_PAUSE), nullptr, nullptr);
 
     g_btnStep = CreateWindowExA(
         0, "BUTTON", "Step",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        280, 15, 70, 30, hwnd, reinterpret_cast<HMENU>(IDC_BTN_STEP), nullptr, nullptr);
+        280, 10, 70, 32, hwnd, reinterpret_cast<HMENU>(IDC_BTN_STEP), nullptr, nullptr);
 
     g_btnReset = CreateWindowExA(
         0, "BUTTON", "Reset",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        360, 15, 70, 30, hwnd, reinterpret_cast<HMENU>(IDC_BTN_RESET), nullptr, nullptr);
+        360, 10, 70, 32, hwnd, reinterpret_cast<HMENU>(IDC_BTN_RESET), nullptr, nullptr);
 
     g_btnQuit = CreateWindowExA(
         0, "BUTTON", "Quit",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        440, 15, 70, 30, hwnd, reinterpret_cast<HMENU>(IDC_BTN_QUIT), nullptr, nullptr);
+        440, 10, 70, 32, hwnd, reinterpret_cast<HMENU>(IDC_BTN_QUIT), nullptr, nullptr);
 
-    g_staticStatus = CreateWindowExA(
-        0, "STATIC", "No ROM loaded.",
+    g_staticRomLabel = CreateWindowExA(
+        0, "STATIC", "ROM:",
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+        20, 48, 48, 32, hwnd, reinterpret_cast<HMENU>(IDC_STATIC_ROM_LABEL), nullptr, nullptr);
+
+    g_editRomPath = CreateWindowExA(
+        WS_EX_CLIENTEDGE, "EDIT", "",
+        WS_CHILD | WS_VISIBLE | ES_READONLY | ES_AUTOHSCROLL | ES_LEFT,
+        72, 48, 755, 32, hwnd, reinterpret_cast<HMENU>(IDC_EDIT_ROM_PATH), nullptr, nullptr);
+
+    g_staticRunState = CreateWindowExA(
+        0, "STATIC", "Running: no",
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+        835, 48, 125, 32, hwnd, reinterpret_cast<HMENU>(IDC_STATIC_RUN_STATE), nullptr, nullptr);
+
+    g_staticRegsLabel = CreateWindowExA(
+        0, "STATIC", "Registers:",
         WS_CHILD | WS_VISIBLE | SS_LEFT,
-        530, 20, 430, 24, hwnd, reinterpret_cast<HMENU>(IDC_STATIC_STATUS), nullptr, nullptr);
+        560, 88, 120, 20, hwnd, reinterpret_cast<HMENU>(IDC_STATIC_REGS_LABEL), nullptr, nullptr);
 
     g_staticRegs = CreateWindowExA(
         0, "STATIC", "",
         WS_CHILD | WS_VISIBLE | SS_LEFT,
-        560, 60, 400, 80, hwnd, reinterpret_cast<HMENU>(IDC_STATIC_REGS), nullptr, nullptr);
+        560, 108, 400, 80, hwnd, reinterpret_cast<HMENU>(IDC_STATIC_REGS), nullptr, nullptr);
+
+    g_staticMemoryLabel = CreateWindowExA(
+        0, "STATIC", "Memory dump:",
+        WS_CHILD | WS_VISIBLE | SS_LEFT,
+        560, 192, 120, 20, hwnd, reinterpret_cast<HMENU>(IDC_STATIC_MEMORY_LABEL), nullptr, nullptr);
 
     g_editMemory = CreateWindowExA(
         WS_EX_CLIENTEDGE, "EDIT", "",
         WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
-        560, 150, 400, 270, hwnd, reinterpret_cast<HMENU>(IDC_EDIT_MEMORY), nullptr, nullptr);
+        560, 212, 400, 270, hwnd, reinterpret_cast<HMENU>(IDC_EDIT_MEMORY), nullptr, nullptr);
 
     g_editLog = CreateWindowExA(
         WS_EX_CLIENTEDGE, "EDIT", "",
         WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
-        20, 440, 940, 200, hwnd, reinterpret_cast<HMENU>(IDC_EDIT_LOG), nullptr, nullptr);
+        20, 492, 940, 200, hwnd, reinterpret_cast<HMENU>(IDC_EDIT_LOG), nullptr, nullptr);
 
     g_staticKeys = CreateWindowExA(
         0, "STATIC",
         "Load a ROM to see game controls.",
         WS_CHILD | WS_VISIBLE | SS_LEFT,
-        20, 648, 940, 48, hwnd, reinterpret_cast<HMENU>(IDC_STATIC_KEYS), nullptr, nullptr);
+        20, 700, 940, 40, hwnd, reinterpret_cast<HMENU>(IDC_STATIC_KEYS), nullptr, nullptr);
 
-    HFONT font = CreateFontA(
+    HFONT fontUi = CreateFontA(
+        14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+
+    HFONT fontUiBold = CreateFontA(
+        14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+
+    HFONT fontMono = CreateFontA(
         16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
 
-    HWND controls[] = {
+    HWND uiControls[] = {
         g_btnLoad, g_btnRun, g_btnPause, g_btnStep, g_btnReset, g_btnQuit,
-        g_staticStatus, g_staticRegs, g_editMemory, g_editLog, g_staticKeys,
+        g_staticRomLabel, g_editRomPath, g_staticRunState, g_staticKeys,
     };
 
-    for (HWND control : controls) {
-        SendMessage(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    for (HWND control : uiControls) {
+        SendMessage(control, WM_SETFONT, reinterpret_cast<WPARAM>(fontUi), TRUE);
     }
+
+    SendMessage(g_staticRegsLabel, WM_SETFONT, reinterpret_cast<WPARAM>(fontUiBold), TRUE);
+    SendMessage(g_staticMemoryLabel, WM_SETFONT, reinterpret_cast<WPARAM>(fontUiBold), TRUE);
+
+    HWND monoControls[] = {g_staticRegs, g_editMemory, g_editLog};
+    for (HWND control : monoControls) {
+        SendMessage(control, WM_SETFONT, reinterpret_cast<WPARAM>(fontMono), TRUE);
+    }
+
+    initRomPathTooltip(hwnd);
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -347,6 +475,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             SetTimer(hwnd, TIMER_60HZ, 16, nullptr);
             refreshPanels();
             return 0;
+
+        case WM_CTLCOLORSTATIC: {
+            HDC hdcStatic = reinterpret_cast<HDC>(wParam);
+            const HWND hwndStatic = reinterpret_cast<HWND>(lParam);
+            SetBkMode(hdcStatic, OPAQUE);
+            SetBkColor(hdcStatic, g_theme.windowBg);
+            if (hwndStatic == g_staticRunState) {
+                SetTextColor(hdcStatic, g_app.running ? g_theme.runYes : g_theme.runNo);
+            } else if (hwndStatic == g_staticRegsLabel || hwndStatic == g_staticMemoryLabel) {
+                SetTextColor(hdcStatic, g_theme.accent);
+            } else {
+                SetTextColor(hdcStatic, g_theme.labelText);
+            }
+            return reinterpret_cast<LRESULT>(g_brushWindow);
+        }
+
+        case WM_CTLCOLOREDIT: {
+            HDC hdcEdit = reinterpret_cast<HDC>(wParam);
+            SetBkMode(hdcEdit, OPAQUE);
+            SetBkColor(hdcEdit, g_theme.panelBg);
+            SetTextColor(hdcEdit, g_theme.labelText);
+            return reinterpret_cast<LRESULT>(g_brushPanel);
+        }
 
         case WM_COMMAND:
             switch (LOWORD(wParam)) {
@@ -429,15 +580,26 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
+
+            constexpr int kBezel = 4;
+            RECT outerRect = {
+                g_displayRect.left - kBezel,
+                g_displayRect.top - kBezel,
+                g_displayRect.right + kBezel,
+                g_displayRect.bottom + kBezel,
+            };
+            HBRUSH bezelBrush = CreateSolidBrush(g_theme.displayBezel);
+            FillRect(hdc, &outerRect, bezelBrush);
+            DeleteObject(bezelBrush);
+
             draw_chip8_display(hdc, chip8_get_display(), g_displayRect);
 
-            HDC frameDc = hdc;
-            HPEN pen = CreatePen(PS_SOLID, 2, RGB(120, 120, 120));
-            HGDIOBJ oldPen = SelectObject(frameDc, pen);
-            HGDIOBJ oldBrush = SelectObject(frameDc, GetStockObject(HOLLOW_BRUSH));
-            Rectangle(frameDc, g_displayRect.left, g_displayRect.top, g_displayRect.right, g_displayRect.bottom);
-            SelectObject(frameDc, oldBrush);
-            SelectObject(frameDc, oldPen);
+            HPEN pen = CreatePen(PS_SOLID, 2, g_theme.displayBezel);
+            HGDIOBJ oldPen = SelectObject(hdc, pen);
+            HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+            Rectangle(hdc, g_displayRect.left, g_displayRect.top, g_displayRect.right, g_displayRect.bottom);
+            SelectObject(hdc, oldBrush);
+            SelectObject(hdc, oldPen);
             DeleteObject(pen);
 
             EndPaint(hwnd, &ps);
@@ -447,6 +609,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_DESTROY:
             stopCpuTimer();
             KillTimer(hwnd, TIMER_60HZ);
+            destroyThemeBrushes();
             PostQuitMessage(0);
             return 0;
 
@@ -460,8 +623,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }  // namespace
 
 int AppRun(HINSTANCE hInstance, int nCmdShow) {
+    INITCOMMONCONTROLSEX icc = {};
+    icc.dwSize = sizeof(icc);
+    icc.dwICC = ICC_WIN95_CLASSES;
+    InitCommonControlsEx(&icc);
+
     srand(GetTickCount());
     chip8_reset();
+
+    createThemeBrushes();
+    set_display_colors({g_theme.displayBg, g_theme.displayPixel});
 
     WNDCLASSEXA wc = {};
     wc.cbSize = sizeof(wc);
@@ -469,7 +640,7 @@ int AppRun(HINSTANCE hInstance, int nCmdShow) {
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInstance;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.hbrBackground = g_brushWindow;
     wc.lpszClassName = kWindowClass;
 
     if (!RegisterClassExA(&wc)) {
@@ -484,7 +655,7 @@ int AppRun(HINSTANCE hInstance, int nCmdShow) {
         CW_USEDEFAULT,
         CW_USEDEFAULT,
         1000,
-        720,
+        780,
         nullptr,
         nullptr,
         hInstance,
